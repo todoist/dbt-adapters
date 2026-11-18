@@ -10,6 +10,7 @@ from functools import lru_cache
 from multiprocessing.context import SpawnContext
 from textwrap import dedent
 from threading import Lock
+from time import sleep
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -1841,14 +1842,45 @@ class AthenaAdapter(SQLAdapter):
         return {k: v for k, v in table.items() if k in TableInputTypeDef.__annotations__}
 
     @available
-    def run_query_with_partitions_limit_catching(self, sql: str) -> str:
-        try:
-            cursor = self._run_query(sql)
-        except AthenaError as e:
-            if "TOO_MANY_OPEN_PARTITIONS" in str(e):
-                return "TOO_MANY_OPEN_PARTITIONS"
-            raise e
-        return f'{{"rowcount":{cursor.rowcount},"data_scanned_in_bytes":{cursor.data_scanned_in_bytes}}}'
+    def run_query_with_partitions_limit_catching(
+        self, sql: str, relation: Optional[AthenaRelation] = None
+    ) -> str:
+        reruns = self.connections.get_thread_connection().credentials.num_retries
+        rerun = 0
+
+        while True:
+            try:
+                cursor = self._run_query(sql)
+            except AthenaError as e:
+                if "TOO_MANY_OPEN_PARTITIONS" in str(e):
+                    return "TOO_MANY_OPEN_PARTITIONS"
+
+                # Athena's internal retry of one CTAS can hit the table its first attempt created.
+                if (
+                    relation is None
+                    or "TABLE_ALREADY_EXISTS" not in str(e)
+                    or not self.is_s3_tables_database(relation.database)
+                ):
+                    raise e
+
+                self.delete_from_glue_catalog(relation)
+                if rerun == reruns:
+                    LOGGER.warning(
+                        f"Dropped {relation.render()} after {reruns} reruns of its CTAS"
+                    )
+                    raise e
+
+                # Athena's internal retries come in bursts of a few minutes.
+                delay = min(30 * 2**rerun, 300)
+                LOGGER.warning(
+                    f"{relation.render()} already exists after its CTAS failed, "
+                    f"dropped it, running the CTAS again in {delay} seconds"
+                )
+                sleep(delay)
+                rerun += 1
+                continue
+
+            return f'{{"rowcount":{cursor.rowcount},"data_scanned_in_bytes":{cursor.data_scanned_in_bytes}}}'
 
     @available
     def format_partition_keys(self, partition_keys: List[str]) -> str:
