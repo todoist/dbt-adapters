@@ -282,43 +282,37 @@ class AthenaAdapter(SQLAdapter):
     def convert_datetime_type(cls, agate_table: agate.Table, col_idx: int) -> str:
         return "timestamp"
 
-    @available
-    def add_lf_tags_to_database(self, relation: AthenaRelation) -> None:
+    def _get_lf_tags_manager(
+        self, relation: AthenaRelation, config: LfTagsConfig
+    ) -> LfTagsManager:
         conn = self.connections.get_thread_connection()
         creds = conn.credentials
         client = conn.handle
+        with boto3_client_lock:
+            lf_client = client.session.client(
+                "lakeformation",
+                client.region_name,
+                config=get_boto3_config(num_retries=creds.effective_num_retries),
+            )
+        data_catalog = self._get_data_catalog(relation.database)  # type:ignore
+        return LfTagsManager(lf_client, relation, config, get_catalog_id(data_catalog))
+
+    @available
+    def add_lf_tags_to_database(self, relation: AthenaRelation) -> None:
+        conn = self.connections.get_thread_connection()
         if lf_tags := conn.credentials.lf_tags_database:
             config = LfTagsConfig(enabled=True, tags=lf_tags)
-            with boto3_client_lock:
-                lf_client = client.session.client(
-                    "lakeformation",
-                    client.region_name,
-                    config=get_boto3_config(num_retries=creds.effective_num_retries),
-                )
-            data_catalog = self._get_data_catalog(relation.database)  # type:ignore
-            catalog_id = get_catalog_id(data_catalog)
-            manager = LfTagsManager(lf_client, relation, config, catalog_id)
-            manager.process_lf_tags_database()
+            self._get_lf_tags_manager(relation, config).process_lf_tags_database()
         else:
             LOGGER.debug(f"Lakeformation is disabled for {relation}")
 
     @available
     def add_lf_tags(self, relation: AthenaRelation, lf_tags_config: Dict[str, Any]) -> None:
-        config = LfTagsConfig(**lf_tags_config)
+        self._apply_lf_tags(relation, LfTagsConfig(**lf_tags_config))
+
+    def _apply_lf_tags(self, relation: AthenaRelation, config: LfTagsConfig) -> None:
         if config.enabled:
-            conn = self.connections.get_thread_connection()
-            creds = conn.credentials
-            client = conn.handle
-            with boto3_client_lock:
-                lf_client = client.session.client(
-                    "lakeformation",
-                    client.region_name,
-                    config=get_boto3_config(num_retries=creds.effective_num_retries),
-                )
-            data_catalog = self._get_data_catalog(relation.database)  # type:ignore
-            catalog_id = get_catalog_id(data_catalog)
-            manager = LfTagsManager(lf_client, relation, config, catalog_id)
-            manager.process_lf_tags()
+            self._get_lf_tags_manager(relation, config).process_lf_tags()
             return
         LOGGER.debug(f"Lakeformation is disabled for {relation}")
 
@@ -1703,6 +1697,38 @@ class AthenaAdapter(SQLAdapter):
 
         s3tables_client.rename_table(**rename_kwargs)
         LOGGER.debug(f"Renamed S3 table {from_relation.render()} to {to_relation.render()}")
+
+    @available
+    def swap_s3_tables_relation(
+        self,
+        staging_relation: AthenaRelation,
+        target_relation: AthenaRelation,
+        backup_relation: AthenaRelation,
+    ) -> None:
+        # A rename removes every Lake Formation tag of the table, also from a tagged staging table.
+        old_tags = self._get_lf_tags_manager(
+            target_relation, LfTagsConfig()
+        ).get_assigned_lf_tags()
+        new_tags = old_tags
+        if old_tags.tags_columns:
+            new_columns = {c.name for c in self.get_columns_in_relation(staging_relation)}
+            new_tags = old_tags.only_columns(new_columns)
+
+        self.rename_s3_tables_relation(target_relation, backup_relation)
+        try:
+            self.rename_s3_tables_relation(staging_relation, target_relation)
+        except Exception:
+            try:
+                self.rename_s3_tables_relation(backup_relation, target_relation)
+                self._apply_lf_tags(target_relation, old_tags)
+            except Exception as rollback_error:
+                LOGGER.error(
+                    f"Could not restore {target_relation} from {backup_relation}: "
+                    f"{rollback_error}"
+                )
+            raise
+
+        self._apply_lf_tags(target_relation, new_tags)
 
     @available
     def drop_glue_database(self, database_name: str, catalog_name: str = "awsdatacatalog") -> None:

@@ -9,6 +9,7 @@ import boto3
 import jinja2
 
 from dbt.adapters.athena.utils import AthenaCatalogType
+from dbt_common.clients.jinja import MaterializationExtension
 from dbt.config.project import PartialProject
 
 from .constants import AWS_REGION, BUCKET, CATALOG_ID, DATA_CATALOG_NAME, DATABASE_NAME
@@ -53,9 +54,12 @@ def macro_caller(path, **context):
     context = {"modules": SimpleNamespace(re=re), "return": _raise_return, **context}
     directory, file_name = os.path.split(os.path.join(MACROS_DIR, path))
     env = jinja2.Environment(
-        loader=jinja2.FileSystemLoader(directory), extensions=["jinja2.ext.do"]
+        loader=jinja2.FileSystemLoader(directory),
+        extensions=["jinja2.ext.do", MaterializationExtension],
+        undefined=jinja2.StrictUndefined,
     )
     env.filters["as_bool"] = bool
+    env.filters["as_number"] = int
     module = env.get_template(file_name, globals=context).module
 
     for name in dir(module):

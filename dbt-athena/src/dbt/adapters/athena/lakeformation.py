@@ -28,6 +28,20 @@ class LfTagsConfig(BaseModel):
     tags_columns: Optional[Dict[str, Dict[str, List[str]]]] = None
     inherited_tags: Optional[List[str]] = None
 
+    def only_columns(self, columns: Set[str]) -> "LfTagsConfig":
+        tags_columns: Dict[str, Dict[str, List[str]]] = {}
+        for tag_key, columns_by_value in (self.tags_columns or {}).items():
+            for tag_value, tagged in columns_by_value.items():
+                if kept := [column for column in tagged if column in columns]:
+                    tags_columns.setdefault(tag_key, {})[tag_value] = kept
+
+        return LfTagsConfig(
+            enabled=self.enabled,
+            tags=self.tags,
+            tags_columns=tags_columns,
+            inherited_tags=self.inherited_tags,
+        )
+
 
 class LfTagsManager:
     def __init__(
@@ -59,11 +73,32 @@ class LfTagsManager:
             )
             self._parse_and_log_lf_response(response, None, self.lf_tags)
 
-    def process_lf_tags(self) -> None:
+    def _table_resource(self) -> ResourceTypeDef:
         table_dict = {"DatabaseName": self.database, "Name": self.table}
         if self.catalog_id:
             table_dict["CatalogId"] = self.catalog_id
-        table_resource = {"Table": table_dict}
+        return {"Table": table_dict}  # type:ignore
+
+    def get_assigned_lf_tags(self) -> LfTagsConfig:
+        existing_lf_tags = self.lf_client.get_resource_lf_tags(
+            Resource=self._table_resource(), ShowAssignedLFTags=True
+        )
+        tags = {
+            tag["TagKey"]: tag["TagValues"][0] for tag in existing_lf_tags.get("LFTagsOnTable", [])
+        }
+
+        tags_columns: Dict[str, Dict[str, List[str]]] = {}
+        for column in existing_lf_tags.get("LFTagsOnColumns", []):
+            for tag in column["LFTags"]:
+                columns_by_value = tags_columns.setdefault(tag["TagKey"], {})
+                columns_by_value.setdefault(tag["TagValues"][0], []).append(column["Name"])
+
+        return LfTagsConfig(
+            enabled=bool(tags or tags_columns), tags=tags, tags_columns=tags_columns
+        )
+
+    def process_lf_tags(self) -> None:
+        table_resource = self._table_resource()
         existing_lf_tags = self.lf_client.get_resource_lf_tags(
             Resource=table_resource, ShowAssignedLFTags=True
         )
