@@ -1705,6 +1705,26 @@ class AthenaAdapter(SQLAdapter):
         LOGGER.debug(f"Renamed S3 table {from_relation.render()} to {to_relation.render()}")
 
     @available
+    def swap_s3_tables_relation(
+        self,
+        staging_relation: AthenaRelation,
+        target_relation: AthenaRelation,
+        backup_relation: AthenaRelation,
+    ) -> None:
+        self.rename_s3_tables_relation(target_relation, backup_relation)
+        try:
+            self.rename_s3_tables_relation(staging_relation, target_relation)
+        except Exception:
+            try:
+                self.rename_s3_tables_relation(backup_relation, target_relation)
+            except Exception as rollback_error:
+                LOGGER.error(
+                    f"Could not rename {backup_relation} back to {target_relation}: "
+                    f"{rollback_error}"
+                )
+            raise
+
+    @available
     def drop_glue_database(self, database_name: str, catalog_name: str = "awsdatacatalog") -> None:
         conn = self.connections.get_thread_connection()
         creds = conn.credentials

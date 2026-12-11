@@ -7,7 +7,7 @@
   {%- set lf_grants = config.get('lf_grants') -%}
 
   {%- set table_type = resolve_table_type() -%}
-  {%- set old_relation = adapter.get_relation(database=database, schema=schema, identifier=identifier) -%}
+  {%- set old_relation = s3_tables_recover(this) if adapter.is_s3_tables_database(database) else adapter.get_relation(database=database, schema=schema, identifier=identifier) -%}
   {%- set old_tmp_relation = adapter.get_relation(identifier=identifier ~ '__ha',
                                              schema=schema,
                                              database=database) -%}
@@ -100,13 +100,7 @@
         {% endcall %}
       {%- endif -%}
     {%- elif adapter.is_s3_tables_database(database) and language == 'sql' -%}
-      {%- set replaced = s3_tables_replace(
-            target_relation,
-            compiled_code,
-            force_rebuild=var('s3_tables_rebuild', false) | as_bool,
-            force_batch=force_batch
-      ) -%}
-      {%- set query_result = replaced.mode ~ ': ' ~ replaced.query_result -%}
+      {%- set query_result = s3_tables_rebuild(target_relation, compiled_code, force_batch) -%}
     {%- else -%}
       {%- if old_relation.is_view -%}
         {%- set query_result = safe_create_table_as(False, tmp_relation, compiled_code, language, force_batch) -%}

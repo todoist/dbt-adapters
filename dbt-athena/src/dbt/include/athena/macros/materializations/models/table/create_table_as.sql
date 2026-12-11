@@ -213,7 +213,7 @@
   {%- do drop_relation(tmp_relation) -%}
 {%- endmacro %}
 
-{% macro safe_create_table_as(temporary, relation, compiled_code, language='sql', force_batch=False) -%}
+{% macro safe_create_table_as(temporary, relation, compiled_code, language='sql', force_batch=False, rerun_if_exists=False) -%}
   {%- if language != 'sql' -%}
     {{ return(create_table_as(temporary, relation, compiled_code, language)) }}
   {%- endif -%}
@@ -228,7 +228,7 @@
     {{ return(relation ~ ' as temporary relation without partitioning created') }}
   {%- endif -%}
 
-  {%- set result = adapter.run_query_with_partitions_limit_catching(create_table_as(temporary, relation, compiled_code)) -%}
+  {%- set result = adapter.run_query_with_partitions_limit_catching(create_table_as(temporary, relation, compiled_code), relation if rerun_if_exists else none) -%}
   {%- do log('COMPILED CODE RESULT: ' ~ result) -%}
   {%- if result != 'TOO_MANY_OPEN_PARTITIONS' -%}
     {{ return(result) }}
